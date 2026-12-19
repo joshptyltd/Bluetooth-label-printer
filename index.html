@@ -36,6 +36,7 @@ canvas{border:1px dashed var(--line);background:#fff;image-rendering:pixelated;m
 <label>Feed lines after <input type="number" id="feed" value="0" min="0" max="255"></label>
 <label>Chunk bytes <input type="number" id="chunk" value="20" min="20" max="512"></label>
 <label>Chunk delay ms <input type="number" id="delay" value="20" min="0" max="200"></label>
+<label>Wait for each write <input type="checkbox" id="resp" checked></label>
 <label>Pad to rows <input type="number" id="pad" value="224" min="0" max="800"></label>
 <label>Aumi-style start and end <input type="checkbox" id="aumi" checked></label>
 <canvas id="pv" width="96" height="48"></canvas>
@@ -113,7 +114,7 @@ function pack(c){
   return{out,bw,H};
 }
 async function write(buf){
-  const n=+$('chunk').value,dl=+$('delay').value,nr=ch.properties.writeWithoutResponse;
+  const n=+$('chunk').value,dl=+$('delay').value,nr=ch.properties.writeWithoutResponse&&!$('resp').checked;
   for(let i=0;i<buf.length;i+=n){
     const p=buf.slice(i,i+n);
     if(nr)await ch.writeValueWithoutResponse(p);else await ch.writeValue(p);
