@@ -45,13 +45,15 @@ canvas{border:1px dashed var(--line);background:#fff;image-rendering:pixelated;m
 <button class="main" id="print">Print image</button>
 <button id="test">Print test pattern</button>
 <button id="adv">Feed</button>
+<button id="ser">Connect classic (Web Serial)</button>
+<button id="raw">Print via RawBT app</button>
 
 <fieldset><legend>Log</legend><pre id="log"></pre></fieldset>
 
 <script>
 const PREF='49535343-8841-43f4-a8d4-ecbe34729bb3';
 const $=id=>document.getElementById(id);
-let ch=null,img=null;
+let ch=null,img=null,sp=null;
 const log=m=>{$('log').textContent+=m+'\n';$('log').scrollTop=1e9};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
@@ -114,6 +116,7 @@ function pack(c){
   return{out,bw,H};
 }
 async function write(buf){
+  if(sp){const w=sp.writable.getWriter();try{await w.write(buf)}finally{w.releaseLock()}return}
   const n=+$('chunk').value,dl=+$('delay').value,nr=ch.properties.writeWithoutResponse&&!$('resp').checked;
   for(let i=0;i<buf.length;i+=n){
     const p=buf.slice(i,i+n);
@@ -121,8 +124,7 @@ async function write(buf){
     await sleep(dl);
   }
 }
-async function send(c){
-  if(!ch){log('Connect first.');return}
+function build(c){
   let{out,bw,H}=pack(c);
   const pad=+$('pad').value;
   if(H<pad){const z=new Uint8Array(bw*pad);z.set(out);out=z;H=pad}
@@ -132,17 +134,38 @@ async function send(c){
   const tail=aumi?Array.from(new TextEncoder().encode('LABELAT1')):(f?[0x1b,0x64,f]:[]);
   const buf=new Uint8Array(pre.length+hdr.length+out.length+tail.length);
   let p=0;for(const part of [pre,hdr,out,tail]){buf.set(part,p);p+=part.length}
-  try{await write(buf);log('sent '+buf.length+' bytes ('+c.width+'x'+H+')')}
+  return buf;
+}
+async function send(c){
+  if(!ch&&!sp){log('Connect first.');return}
+  const buf=build(c);
+  try{await write(buf);log('sent '+buf.length+' bytes')}
   catch(e){log('Print failed: '+e.message)}
 }
-$('print').onclick=()=>img?send(render(img)):log('Choose an image first.');
-$('test').onclick=()=>{
+function testCanvas(){
   const W=+$('w').value,c=document.createElement('canvas');c.width=W;c.height=240;
   const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,W,240);
   x.strokeStyle='#000';x.lineWidth=2;x.strokeRect(1,1,W-2,238);
   x.beginPath();x.moveTo(0,0);x.lineTo(W,240);x.moveTo(W,0);x.lineTo(0,240);x.stroke();
   x.fillStyle='#000';x.font='bold 16px sans-serif';x.fillText('W'+W,8,120);
-  send(c);
+  return c;
+}
+$('print').onclick=()=>img?send(render(img)):log('Choose an image first.');
+$('test').onclick=()=>send(testCanvas());
+$('ser').onclick=async()=>{
+  if(!navigator.serial){log('Web Serial is not available in this browser.');return}
+  try{
+    const SPP='00001101-0000-1000-8000-00805f9b34fb';
+    sp=await navigator.serial.requestPort({allowedBluetoothServiceClassIds:[SPP],filters:[{bluetoothServiceClassId:SPP}]});
+    await sp.open({baudRate:115200});
+    log('Classic serial connected');$('st').textContent=' Connected (classic)';
+  }catch(e){log('Serial failed: '+e.message)}
+};
+$('raw').onclick=()=>{
+  const buf=build(img?render(img):testCanvas());
+  let b='';for(let i=0;i<buf.length;i+=8192)b+=String.fromCharCode.apply(null,buf.subarray(i,i+8192));
+  log('Opening RawBT with '+buf.length+' bytes');
+  location.href='intent:base64,'+btoa(b)+'#Intent;scheme=RawBT;package=ru.a402d.rawbtprinter;end;';
 };
 $('adv').onclick=async()=>{if(!ch){log('Connect first.');return}await write(new Uint8Array([0x1b,0x64,8]));log('feed sent')};
 </script></body></html>
