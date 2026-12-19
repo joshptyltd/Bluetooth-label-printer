@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AL-0406 label printer</title>
+<meta name="claude:search" content="A small tool that connects to an AL-0406 Bluetooth thermal label printer from Chrome on Android and prints an image, such as an inventory label, to 15x30 mm labels. It has a test pattern, width and rotation controls, and a connection log.">
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#f6f5f2;--fg:#1d1d1b;--panel:#fff;--line:#cfcdc6;--ink:#0b4f9c;--ok:#1b7a3a}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1b1d;--fg:#ececea;--panel:#25272a;--line:#44474c;--ink:#7db3f5;--ok:#6fd08c}}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;max-width:560px;margin-inline:auto}
+h1{font-size:20px;margin:0 0 12px}
+fieldset{border:1px solid var(--line);border-radius:6px;background:var(--panel);margin:0 0 12px;padding:10px 12px}
+legend{padding:0 6px;font-weight:600}
+label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0}
+input,select,button{font:inherit;color:inherit}
+input[type=number],select{width:110px;padding:6px;background:var(--bg);border:1px solid var(--line);border-radius:4px}
+input[type=file]{max-width:100%}
+button{padding:10px 14px;border:1px solid var(--ink);background:transparent;color:var(--ink);border-radius:4px;font-weight:600;margin:4px 6px 4px 0}
+button.main{background:var(--ink);color:var(--bg)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+canvas{border:1px dashed var(--line);background:#fff;image-rendering:pixelated;max-width:100%}
+#log{height:150px;overflow:auto;white-space:pre-wrap;font:12px/1.3 ui-monospace,monospace;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px;margin:0}
+#st{color:var(--ok);font-weight:600}
+</style></head><body>
+<h1>AL-0406 label printer</h1>
+<fieldset><legend>Printer</legend>
+<button class="main" id="conn">Connect</button><span id="st">Not connected</span>
+</fieldset>
+
+<fieldset><legend>Label</legend>
+<input type="file" id="file" accept="image/*">
+<label>Print width (dots) <input type="number" id="w" value="96" min="8" max="384" step="8"></label>
+<label>Rotate <select id="rot"><option value="0">0°</option><option value="90" selected>90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+<label>Black threshold <input type="number" id="th" value="140" min="1" max="254"></label>
+<label>Feed lines after <input type="number" id="feed" value="0" min="0" max="255"></label>
+<label>Chunk bytes <input type="number" id="chunk" value="100" min="20" max="512"></label>
+<label>Chunk delay ms <input type="number" id="delay" value="15" min="0" max="200"></label>
+<canvas id="pv" width="96" height="48"></canvas>
+</fieldset>
+
+<button class="main" id="print">Print image</button>
+<button id="test">Print test pattern</button>
+<button id="adv">Feed</button>
+
+<fieldset><legend>Log</legend><pre id="log"></pre></fieldset>
+
+<script>
+const PREF='49535343-8841-43f4-a8d4-ecbe34729bb3';
+const $=id=>document.getElementById(id);
+let ch=null,img=null;
+const log=m=>{$('log').textContent+=m+'\n';$('log').scrollTop=1e9};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+$('conn').onclick=async()=>{
+  if(!navigator.bluetooth){log('Web Bluetooth needs Chrome on Android over HTTPS.');return}
+  try{
+    const dev=await navigator.bluetooth.requestDevice({
+      filters:[{namePrefix:'AL-'},{services:['49535343-fe7d-4ae5-8fa9-9fafd205e455']}],
+      optionalServices:['49535343-fe7d-4ae5-8fa9-9fafd205e455',0xff00,0xfff0,0xae30,0x18f0,'e7810a71-73ae-499d-8c15-faa9aef0c3f2']});
+    dev.addEventListener('gattserverdisconnected',()=>{ch=null;$('st').textContent='Disconnected'});
+    const srv=await dev.gatt.connect();
+    const writable=[];
+    for(const s of await srv.getPrimaryServices()){
+      log('service '+s.uuid);
+      for(const c of await s.getCharacteristics()){
+        const p=Object.keys(c.properties).filter(k=>c.properties[k]).join(',');
+        log('  char '+c.uuid+' ['+p+']');
+        if(c.properties.write||c.properties.writeWithoutResponse)writable.push(c);
+      }
+    }
+    ch=writable.find(c=>c.uuid===PREF)||writable[0]||null;
+    if(!ch){log('No writable characteristic found.');return}
+    log('using '+ch.uuid);
+    $('st').textContent=' Connected: '+dev.name;
+  }catch(e){log('Connect failed: '+e.message)}
+};
+
+$('file').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;
+  const i=new Image();i.onload=()=>{img=i;preview()};i.src=URL.createObjectURL(f);
+};
+['w','rot','th'].forEach(id=>$(id).onchange=()=>img&&preview());
+
+function render(src){
+  const W=+$('w').value,rot=+$('rot').value,sw=src.width,sh=src.height;
+  const swap=rot===90||rot===270;
+  const H=Math.max(8,Math.round((swap?sw:sh)*W/(swap?sh:sw)));
+  const c=document.createElement('canvas');c.width=W;c.height=H;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,W,H);
+  if(rot===0)x.drawImage(src,0,0,W,H);
+  else if(rot===90){x.translate(W,0);x.rotate(Math.PI/2);x.drawImage(src,0,0,H,W)}
+  else if(rot===180){x.translate(W,H);x.rotate(Math.PI);x.drawImage(src,0,0,W,H)}
+  else{x.translate(0,H);x.rotate(-Math.PI/2);x.drawImage(src,0,0,H,W)}
+  return c;
+}
+function preview(){
+  const c=render(img);$('pv').width=c.width;$('pv').height=c.height;
+  $('pv').getContext('2d').drawImage(c,0,0);
+}
+function pack(c){
+  const W=c.width,H=c.height,d=c.getContext('2d').getImageData(0,0,W,H).data;
+  const bw=Math.ceil(W/8),th=+$('th').value,out=new Uint8Array(bw*H);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    const i=(y*W+x)*4,g=.299*d[i]+.587*d[i+1]+.114*d[i+2];
+    if(g<th)out[y*bw+(x>>3)]|=0x80>>(x&7);
+  }
+  return{out,bw,H};
+}
+async function write(buf){
+  const n=+$('chunk').value,dl=+$('delay').value,nr=ch.properties.writeWithoutResponse;
+  for(let i=0;i<buf.length;i+=n){
+    const p=buf.slice(i,i+n);
+    if(nr)await ch.writeValueWithoutResponse(p);else await ch.writeValue(p);
+    await sleep(dl);
+  }
+}
+async function send(c){
+  if(!ch){log('Connect first.');return}
+  const{out,bw,H}=pack(c);
+  const hdr=[0x1b,0x40,0x1d,0x76,0x30,0,bw&255,bw>>8,H&255,H>>8];
+  const f=+$('feed').value,tail=f?[0x1b,0x64,f]:[];
+  const buf=new Uint8Array(hdr.length+out.length+tail.length);
+  buf.set(hdr);buf.set(out,hdr.length);buf.set(tail,hdr.length+out.length);
+  try{await write(buf);log('sent '+buf.length+' bytes ('+c.width+'x'+H+')')}
+  catch(e){log('Print failed: '+e.message)}
+}
+$('print').onclick=()=>img?send(render(img)):log('Choose an image first.');
+$('test').onclick=()=>{
+  const W=+$('w').value,c=document.createElement('canvas');c.width=W;c.height=240;
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,W,240);
+  x.strokeStyle='#000';x.lineWidth=2;x.strokeRect(1,1,W-2,238);
+  x.beginPath();x.moveTo(0,0);x.lineTo(W,240);x.moveTo(W,0);x.lineTo(0,240);x.stroke();
+  x.fillStyle='#000';x.font='bold 16px sans-serif';x.fillText('W'+W,8,120);
+  send(c);
+};
+$('adv').onclick=async()=>{if(!ch){log('Connect first.');return}await write(new Uint8Array([0x1b,0x64,8]));log('feed sent')};
+</script></body></html>
