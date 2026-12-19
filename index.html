@@ -34,8 +34,10 @@ canvas{border:1px dashed var(--line);background:#fff;image-rendering:pixelated;m
 <label>Rotate <select id="rot"><option value="0">0°</option><option value="90" selected>90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
 <label>Black threshold <input type="number" id="th" value="140" min="1" max="254"></label>
 <label>Feed lines after <input type="number" id="feed" value="0" min="0" max="255"></label>
-<label>Chunk bytes <input type="number" id="chunk" value="100" min="20" max="512"></label>
-<label>Chunk delay ms <input type="number" id="delay" value="15" min="0" max="200"></label>
+<label>Chunk bytes <input type="number" id="chunk" value="20" min="20" max="512"></label>
+<label>Chunk delay ms <input type="number" id="delay" value="20" min="0" max="200"></label>
+<label>Pad to rows <input type="number" id="pad" value="224" min="0" max="800"></label>
+<label>Aumi-style start and end <input type="checkbox" id="aumi" checked></label>
 <canvas id="pv" width="96" height="48"></canvas>
 </fieldset>
 
@@ -60,18 +62,21 @@ $('conn').onclick=async()=>{
       optionalServices:['49535343-fe7d-4ae5-8fa9-9fafd205e455',0xff00,0xfff0,0xae30,0x18f0,'e7810a71-73ae-499d-8c15-faa9aef0c3f2']});
     dev.addEventListener('gattserverdisconnected',()=>{ch=null;$('st').textContent='Disconnected'});
     const srv=await dev.gatt.connect();
-    const writable=[];
+    const writable=[],notif=[];
     for(const s of await srv.getPrimaryServices()){
       log('service '+s.uuid);
       for(const c of await s.getCharacteristics()){
         const p=Object.keys(c.properties).filter(k=>c.properties[k]).join(',');
         log('  char '+c.uuid+' ['+p+']');
         if(c.properties.write||c.properties.writeWithoutResponse)writable.push(c);
+        if(c.properties.notify)notif.push(c);
       }
     }
     ch=writable.find(c=>c.uuid===PREF)||writable[0]||null;
     if(!ch){log('No writable characteristic found.');return}
     log('using '+ch.uuid);
+    const nc=notif.find(c=>c.service===ch.service)||notif[0];
+    if(nc){await nc.startNotifications();nc.addEventListener('characteristicvaluechanged',e=>log('printer: '+new TextDecoder().decode(e.target.value).replace(/[^\x20-\x7e]/g,'.')));log('listening '+nc.uuid)}
     $('st').textContent=' Connected: '+dev.name;
   }catch(e){log('Connect failed: '+e.message)}
 };
@@ -117,11 +122,15 @@ async function write(buf){
 }
 async function send(c){
   if(!ch){log('Connect first.');return}
-  const{out,bw,H}=pack(c);
-  const hdr=[0x1b,0x40,0x1d,0x76,0x30,0,bw&255,bw>>8,H&255,H>>8];
-  const f=+$('feed').value,tail=f?[0x1b,0x64,f]:[];
-  const buf=new Uint8Array(hdr.length+out.length+tail.length);
-  buf.set(hdr);buf.set(out,hdr.length);buf.set(tail,hdr.length+out.length);
+  let{out,bw,H}=pack(c);
+  const pad=+$('pad').value;
+  if(H<pad){const z=new Uint8Array(bw*pad);z.set(out);out=z;H=pad}
+  const aumi=$('aumi').checked,f=+$('feed').value;
+  const pre=aumi?[0x1b,0x40,0x1d,0x49,0xf0,0x50,0xe7,0xba,0xb8,0xe5,0x9e,0x01]:[0x1b,0x40];
+  const hdr=[0x1d,0x76,0x30,0,bw&255,bw>>8,H&255,H>>8];
+  const tail=aumi?Array.from(new TextEncoder().encode('LABELAT1')):(f?[0x1b,0x64,f]:[]);
+  const buf=new Uint8Array(pre.length+hdr.length+out.length+tail.length);
+  let p=0;for(const part of [pre,hdr,out,tail]){buf.set(part,p);p+=part.length}
   try{await write(buf);log('sent '+buf.length+' bytes ('+c.width+'x'+H+')')}
   catch(e){log('Print failed: '+e.message)}
 }
